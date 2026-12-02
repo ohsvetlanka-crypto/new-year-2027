@@ -2,15 +2,12 @@ name: New Year Timer
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - '.github/workflows/timer.yml'
 
 permissions:
   contents: read
 
 jobs:
-  test:
+  connect:
     runs-on: ubuntu-latest
     steps:
       - name: Prepare certificate
@@ -19,15 +16,64 @@ jobs:
             https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt \
             -o max-ca.crt
 
-      - name: Check MAX connection
+      - name: Connect group
         env:
           MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
         run: |
-          curl --fail --silent --show-error \
-            --connect-timeout 20 \
-            --max-time 60 \
-            --cacert max-ca.crt \
-            -H "Authorization: $MAX_TOKEN" \
-            -o /dev/null \
-            -w "HTTP %{http_code}\n" \
-            https://platform-api2.max.ru/me
+          python3 - <<'PY'
+          import os
+          import json
+          import ssl
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+
+          base = "https://platform-api2.max.ru"
+          token = os.environ["MAX_TOKEN"]
+          ctx = ssl.create_default_context(cafile="max-ca.crt")
+
+          def api(path, data=None):
+              req = urllib.request.Request(
+                  base + path,
+                  data=json.dumps(data).encode() if data is not None else None,
+                  headers={
+                      "Authorization": token,
+                      "Content-Type": "application/json"
+                  }
+              )
+              try:
+                  with urllib.request.urlopen(req, context=ctx, timeout=40) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"MAX HTTP {e.code}")
+              except Exception:
+                  raise SystemExit("Connection error")
+
+          marker = None
+          for _ in range(5):
+              query = {"timeout": 20, "limit": 100}
+              if marker is not None:
+                  query["marker"] = marker
+              result = api("/updates?" + urllib.parse.urlencode(query))
+              marker = result.get("marker")
+
+              for event in result.get("updates", []):
+                  msg = event.get("message") or {}
+                  body = msg.get("body") or {}
+                  recipient = msg.get("recipient") or {}
+                  if (
+                      event.get("update_type") == "message_created"
+                      and body.get("text") == "/clock2027"
+                      and recipient.get("chat_type") == "chat"
+                      and recipient.get("chat_id") is not None
+                  ):
+                      chat_id = recipient["chat_id"]
+                      api(
+                          "/messages?chat_id=" + str(chat_id),
+                          {"text": "🎄 Подключение успешно!\nID группы: " + str(chat_id)}
+                      )
+                      print("SUCCESS")
+                      raise SystemExit(0)
+
+          raise SystemExit("Group command not found")
+          PY
