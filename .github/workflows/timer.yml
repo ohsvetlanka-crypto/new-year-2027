@@ -2,13 +2,21 @@ name: New Year Timer
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '2-59/5 * * * 12 *'
+    - cron: '2-59/5 0 * 1 1 *'
 
 permissions:
   contents: read
 
+concurrency:
+  group: new-year-timer
+  cancel-in-progress: false
+
 jobs:
-  connect:
+  timer:
     runs-on: ubuntu-latest
+    timeout-minutes: 3
     steps:
       - name: Prepare certificate
         run: |
@@ -16,25 +24,29 @@ jobs:
             https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt \
             -o max-ca.crt
 
-      - name: Connect group
+      - name: Update countdown
         env:
           MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
+          MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID }}
         run: |
           python3 - <<'PY'
           import os
-          import json
           import ssl
+          import json
           import urllib.request
           import urllib.parse
           import urllib.error
+          from datetime import datetime, timezone, timedelta
 
           base = "https://platform-api2.max.ru"
           token = os.environ["MAX_TOKEN"]
+          chat = str(int(os.environ["MAX_CHAT_ID"]))
           ctx = ssl.create_default_context(cafile="max-ca.crt")
 
-          def api(path, data=None):
+          def api(path, method="GET", data=None):
               req = urllib.request.Request(
                   base + path,
+                  method=method,
                   data=json.dumps(data).encode() if data is not None else None,
                   headers={
                       "Authorization": token,
@@ -42,38 +54,66 @@ jobs:
                   }
               )
               try:
-                  with urllib.request.urlopen(req, context=ctx, timeout=40) as r:
+                  with urllib.request.urlopen(
+                      req, context=ctx, timeout=25
+                  ) as r:
                       return json.load(r)
               except urllib.error.HTTPError as e:
                   raise SystemExit(f"MAX HTTP {e.code}")
-              except Exception:
-                  raise SystemExit("Connection error")
 
-          marker = None
-          for _ in range(5):
-              query = {"timeout": 20, "limit": 100}
-              if marker is not None:
-                  query["marker"] = marker
-              result = api("/updates?" + urllib.parse.urlencode(query))
-              marker = result.get("marker")
+          moscow = timezone(timedelta(hours=3))
+          now = datetime.now(moscow)
+          target = datetime(2027, 1, 1, tzinfo=moscow)
+          left = max(0, int((target-now).total_seconds()))
 
-              for event in result.get("updates", []):
-                  msg = event.get("message") or {}
-                  body = msg.get("body") or {}
-                  recipient = msg.get("recipient") or {}
-                  if (
-                      event.get("update_type") == "message_created"
-                      and body.get("text") == "/clock2027"
-                      and recipient.get("chat_type") == "chat"
-                      and recipient.get("chat_id") is not None
-                  ):
-                      chat_id = recipient["chat_id"]
-                      api(
-                          "/messages?chat_id=" + str(chat_id),
-                          {"text": "🎄 Подключение успешно!\nID группы: " + str(chat_id)}
-                      )
-                      print("SUCCESS")
-                      raise SystemExit(0)
+          bot = api("/me")
+          msg = api("/chats/" + chat + "/pin").get("message")
 
-          raise SystemExit("Group command not found")
+          if not msg:
+              raise SystemExit("Pin the bot message first")
+
+          if msg.get("sender", {}).get("user_id") != bot["user_id"]:
+              raise SystemExit("Pinned message is not from this bot")
+
+          body = msg["body"]
+          old = body.get("text") or ""
+
+          if not old.startswith((
+              "🎄 Подключение успешно!",
+              "🎄 До Нового",
+              "🎉 С Новым"
+          )):
+              raise SystemExit("Wrong pinned message")
+
+          if left == 0:
+              text = (
+                  "🎉 С Новым 2027 годом! 🎉\n"
+                  "🎄 Девочки, счастья, здоровья, "
+                  "любви и исполнения желаний!\n"
+                  "🥂 Пусть этот год будет чудесным!"
+              )
+          else:
+              days, rest = divmod(left, 86400)
+              hours, rest = divmod(rest, 3600)
+              minutes = rest // 60
+              text = (
+                  f"🎄 До Нового года: {days} д. "
+                  f"{hours:02d} ч. {minutes:02d} мин.\n"
+                  "✨ До встречи с 2027 годом!\n"
+                  "🎅 Праздник к нам приходит!\n"
+                  f"🕒 Обновлено: {now:%H:%M} МСК"
+              )
+
+          if old != text:
+              result = api(
+                  "/messages?" + urllib.parse.urlencode(
+                      {"message_id": body["mid"]}
+                  ),
+                  "PUT",
+                  {"text": text, "notify": False}
+              )
+              if not result.get("success"):
+                  raise SystemExit("MAX rejected edit")
+
+          print("SUCCESS: Timer updated")
           PY
