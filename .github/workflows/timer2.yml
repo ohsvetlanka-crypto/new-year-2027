@@ -1,0 +1,121 @@
+name: New Year Timer 2 - Family
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '2-59/5 * * 12 *'
+    - cron: '2-59/5 0 1 1 *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: new-year-timer-2
+  cancel-in-progress: false
+
+jobs:
+  timer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Prepare certificate
+        run: |
+          curl -fsS --retry 2 \
+            https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt \
+            -o max-ca.crt
+
+      - name: Update countdown
+        env:
+          MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
+          MAX_CHAT_ID: ${{ secrets.MAX_CHAT_ID_2 }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import ssl
+          import json
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          base = "https://platform-api2.max.ru"
+          token = os.environ["MAX_TOKEN"]
+          chat = str(int(os.environ["MAX_CHAT_ID"]))
+          ctx = ssl.create_default_context(cafile="max-ca.crt")
+
+          def api(path, method="GET", data=None):
+              req = urllib.request.Request(
+                  base + path,
+                  method=method,
+                  data=json.dumps(data).encode() if data is not None else None,
+                  headers={
+                      "Authorization": token,
+                      "Content-Type": "application/json"
+                  }
+              )
+              try:
+                  with urllib.request.urlopen(
+                      req, context=ctx, timeout=25
+                  ) as r:
+                      return json.load(r)
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"MAX HTTP {e.code}")
+
+          moscow = timezone(timedelta(hours=3))
+          now = datetime.now(moscow)
+          target = datetime(2027, 1, 1, tzinfo=moscow)
+          left = max(0, int((target-now).total_seconds()))
+
+          bot = api("/me")
+          msg = api("/chats/" + chat + "/pin").get("message")
+
+          if not msg:
+              raise SystemExit("Pin the bot message first")
+
+          if msg.get("sender", {}).get("user_id") != bot["user_id"]:
+              raise SystemExit("Pinned message is not from this bot")
+
+          body = msg["body"]
+          old = body.get("text") or ""
+
+          if not old.startswith((
+              "🎄 Подключение успешно!",
+              "🎄 До Нового",
+              "🎉 С Новым"
+          )):
+              raise SystemExit("Wrong pinned message")
+
+          if left == 0:
+              text = (
+                  "🎉 С Новым 2027 годом! 🎉\n"
+                  "🎄 Родные мои, счастья, здоровья, "
+                  "любви и исполнения желаний!\n"
+                  "❤️ Пусть в нашей семье всегда царят "
+                  "мир, тепло и уют!\n"
+                  "🥂 Пусть этот год будет чудесным!"
+              )
+          else:
+              days, rest = divmod(left, 86400)
+              hours, rest = divmod(rest, 3600)
+              minutes = rest // 60
+              text = (
+                  f"🎄 До Нового года: {days} д. "
+                  f"{hours:02d} ч. {minutes:02d} мин.\n"
+                  "✨ До встречи с 2027 годом!\n"
+                  "🎅 Праздник к нам приходит!\n"
+                  f"🕒 Обновлено: {now:%H:%M} МСК"
+              )
+
+          if old != text:
+              result = api(
+                  "/messages?" + urllib.parse.urlencode(
+                      {"message_id": body["mid"]}
+                  ),
+                  "PUT",
+                  {"text": text, "notify": False}
+              )
+              if not result.get("success"):
+                  raise SystemExit("MAX rejected edit")
+
+          print("SUCCESS: Timer updated")
+          PY
