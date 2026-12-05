@@ -1,0 +1,66 @@
+name: Get Chat ID
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "Команда подключения"
+        required: true
+        default: "/clock2027_2"
+
+jobs:
+  get-id:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get MAX chat ID
+        env:
+          MAX_TOKEN: ${{ secrets.MAX_TOKEN }}
+          FIRST_CHAT: ${{ secrets.MAX_CHAT_ID }}
+          COMMAND: ${{ inputs.command }}
+        run: |
+          curl -fsSL https://gu-st.ru/content/lending/russian_trusted_root_ca_pem.crt -o max.crt
+
+          python3 <<'PY'
+          import os, json, ssl, urllib.request, urllib.parse
+
+          ctx = ssl.create_default_context()
+          ctx.load_verify_locations("max.crt")
+          base = "https://platform-api2.max.ru"
+          headers = {
+              "Authorization": os.environ["MAX_TOKEN"],
+              "Content-Type": "application/json"
+          }
+
+          def api(path, data=None):
+              req = urllib.request.Request(
+                  base + path,
+                  data=json.dumps(data).encode() if data is not None else None,
+                  headers=headers
+              )
+              with urllib.request.urlopen(req, context=ctx, timeout=45) as r:
+                  return json.load(r)
+
+          marker = None
+          for _ in range(5):
+              params = {"timeout": 25, "types": "message_created"}
+              if marker is not None:
+                  params["marker"] = marker
+              result = api("/updates?" + urllib.parse.urlencode(params))
+              marker = result.get("marker")
+
+              for update in result.get("updates", []):
+                  msg = update.get("message", {})
+                  text = msg.get("body", {}).get("text", "")
+                  chat = msg.get("recipient", {}).get("chat_id")
+
+                  if (text == os.environ["COMMAND"]
+                      and chat is not None
+                      and str(chat) != os.environ["FIRST_CHAT"]):
+                      api(f"/messages?chat_id={chat}", {
+                          "text": f"🎄 Подключение успешно!\nID группы: {chat}"
+                      })
+                      print("Success!")
+                      raise SystemExit(0)
+
+          raise SystemExit("Command not found")
+          PY
